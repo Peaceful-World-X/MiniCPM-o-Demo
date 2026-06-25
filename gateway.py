@@ -56,6 +56,7 @@ from gateway_modules.app_registry import (
     AppsPublicResponse,
     AppsAdminResponse,
 )
+from gateway_modules.claude_agent import ClaudeAgentBridge, ClaudeTaskContext
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -139,6 +140,7 @@ def _worker_identity_query(
 worker_pool: Optional[WorkerPool] = None
 ref_audio_registry: Optional[RefAudioRegistry] = None
 app_registry: AppRegistry = AppRegistry()
+claude_agent_bridge: Optional[ClaudeAgentBridge] = None
 
 # 配置（通过 main() 传入）
 GATEWAY_CONFIG: Dict[str, Any] = {}
@@ -152,7 +154,7 @@ _cleanup_task: Optional[asyncio.Task] = None
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期"""
-    global worker_pool, ref_audio_registry, _cleanup_task
+    global worker_pool, ref_audio_registry, claude_agent_bridge, _cleanup_task
 
     workers = GATEWAY_CONFIG.get("workers", ["localhost:10031"])
     max_queue = GATEWAY_CONFIG.get("max_queue_size", 1000)
@@ -175,6 +177,18 @@ async def lifespan(app: FastAPI):
     # 初始化参考音频注册表
     data_dir = os.path.join(os.path.dirname(__file__), "data", "assets", "ref_audio")
     ref_audio_registry = RefAudioRegistry(storage_dir=data_dir)
+
+    try:
+        from config import get_config
+        claude_agent_bridge = ClaudeAgentBridge(
+            get_config().claude,
+            project_dir=os.path.dirname(__file__),
+        )
+        if claude_agent_bridge.enabled:
+            logger.info("Claude Agent bridge enabled")
+    except Exception as exc:
+        claude_agent_bridge = None
+        logger.warning("Claude Agent bridge disabled: %s", exc)
 
     # 启动 session 清理后台任务（每天一次）
     _cleanup_task = asyncio.create_task(_session_cleanup_loop())
@@ -390,6 +404,100 @@ async def _api_worker_passthrough_ws(
     worker_ws = None
     recorder = None
     session_closed = asyncio.Event()
+    send_lock = asyncio.Lock()
+    claude_tasks: set[asyncio.Task] = set()
+    response_text: Dict[str, str] = {}
+    response_forwarded: set[str] = set()
+
+    async def send_json_to_client(message: Dict[str, Any]) -> None:
+        async with send_lock:
+            await ws.send_json(message)
+
+    async def send_text_to_client(raw: str) -> None:
+        async with send_lock:
+            await ws.send_text(raw)
+
+    def build_claude_context(response_id: Optional[str]) -> ClaudeTaskContext:
+        return ClaudeTaskContext(
+            session_id=session_id,
+            response_id=response_id,
+            source_mode=source_mode,
+            request_type=request_type,
+        )
+
+    def schedule_claude_task(response_id: Optional[str], answer: str, context: ClaudeTaskContext) -> None:
+        if not answer.strip():
+            return
+        if claude_agent_bridge is None:
+            logger.info("Claude trigger skipped: session=%s response=%s reason=bridge_unavailable", session_id, response_id)
+            return
+        if not claude_agent_bridge.should_trigger(context):
+            return
+
+        logger.info(
+            "Claude trigger scheduled: session=%s response=%s mode=%s answer=%r",
+            session_id,
+            response_id,
+            source_mode,
+            answer,
+        )
+
+        async def _run() -> None:
+            await claude_agent_bridge.run(answer, context, send_json_to_client)
+
+        task = asyncio.create_task(_run())
+        claude_tasks.add(task)
+        task.add_done_callback(lambda done: claude_tasks.discard(done))
+
+    def flush_claude_response(response_id: Optional[str], key: str, reason: str, *, explicit_text: Optional[str] = None) -> None:
+        answer = explicit_text if explicit_text is not None else response_text.pop(key, "")
+        if not answer.strip():
+            return
+        if response_id is not None and key in response_forwarded:
+            logger.info(
+                "Claude trigger skipped: session=%s response=%s reason=already_forwarded",
+                session_id,
+                response_id,
+            )
+            return
+        if response_id is not None:
+            response_forwarded.add(key)
+        logger.info(
+            "MiniCPM output forwarding to Claude: session=%s response=%s reason=%s chars=%s text=%r",
+            session_id,
+            response_id,
+            reason,
+            len(answer),
+            answer,
+        )
+        context = build_claude_context(response_id)
+        if claude_agent_bridge is not None:
+            claude_agent_bridge.log_minicpm_output(answer, context, reason=reason)
+        schedule_claude_task(response_id, answer, context)
+
+    def observe_downstream_message(msg: Dict[str, Any]) -> None:
+        msg_type = msg.get("type")
+        if msg_type == "response.output.delta":
+            response_id = msg.get("response_id")
+            key = str(response_id or "default")
+            kind = msg.get("kind")
+            if kind == "text" and msg.get("text"):
+                text_delta = str(msg.get("text") or "")
+                response_text[key] = response_text.get(key, "") + text_delta
+                logger.info(
+                    "MiniCPM output captured: session=%s response=%s chars=%s delta=%r",
+                    session_id,
+                    response_id,
+                    len(response_text[key]),
+                    text_delta,
+                )
+            elif kind == "listen":
+                flush_claude_response(response_id, key, "listen")
+        elif msg_type == "response.done":
+            response_id = msg.get("response_id")
+            key = str(response_id or "default")
+            explicit_text = str(msg.get("text") or "") if msg.get("text") else None
+            flush_claude_response(response_id, key, "response.done", explicit_text=explicit_text)
 
     try:
         import websockets
@@ -435,11 +543,12 @@ async def _api_worker_passthrough_ws(
 
         async def worker_to_client() -> None:
             async for raw in worker_ws:
-                await ws.send_text(raw)
+                await send_text_to_client(raw)
                 try:
                     msg = json.loads(raw)
                     if recorder is not None:
                         recorder.record("down", msg)
+                    observe_downstream_message(msg)
                     if msg.get("type") == "session.closed":
                         session_closed.set()
                         return
@@ -457,7 +566,7 @@ async def _api_worker_passthrough_ws(
                 if session_closed.is_set():
                     return
                 logger.info("API session timeout (%ss): session=%s", max_duration_s, session_id)
-                await ws.send_json({"type": "session.closed", "reason": "timeout"})
+                await send_json_to_client({"type": "session.closed", "reason": "timeout"})
                 session_closed.set()
 
             tasks.append(asyncio.create_task(session_timeout_watchdog()))
@@ -467,11 +576,13 @@ async def _api_worker_passthrough_ws(
             task.cancel()
         for task in done:
             task.result()
+        if claude_tasks:
+            await asyncio.gather(*list(claude_tasks), return_exceptions=True)
 
     except Exception as exc:
         logger.error("API worker passthrough failed: session=%s error=%s", session_id, exc, exc_info=True)
         try:
-            await ws.send_json({
+            await send_json_to_client({
                 "type": "error",
                 "error": {"code": "session_failed", "message": str(exc), "type": "server_error"},
             })
@@ -488,6 +599,8 @@ async def _api_worker_passthrough_ws(
                 await worker_ws.close()
             except Exception:
                 pass
+        for task in list(claude_tasks):
+            task.cancel()
         duration = (datetime.now() - task_start).total_seconds()
         worker_pool.release_worker(worker, request_type=request_type, duration_s=duration)
         try:

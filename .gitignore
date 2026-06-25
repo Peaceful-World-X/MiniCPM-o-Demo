@@ -19,7 +19,7 @@ docs-app/out/
 static/docs/
 
 # 本地配置与运行时（用户从 config.example.json 复制）
-config.json
+# config.json
 # certs/
 certs/mobile-remote-*.pem
 mobile_gateway_*.log
@@ -50,9 +50,11 @@ public/
 
 torch_compile_cache/
 AutoAWQ/
+workshop/
 
 dev_tools/
 .wrangler/
 
 benchmark.json
 .run-logs/
+package-lock.json

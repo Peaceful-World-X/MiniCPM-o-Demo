@@ -1,0 +1,306 @@
+#!/bin/bash
+# Usage:
+#     (1) bash start_all.sh
+#     (2) CUDA_VISIBLE_DEVICES=0,1,2,3 bash start_all.sh
+#
+# Current runtime topology:
+#     Gateway -> Worker -> Backend
+#
+# Environment overrides:
+#     VENV_PYTHON=/path/to/python
+#     BACKEND_BASE_PORT=22500
+#     MODEL_PATH=/path/to/MiniCPM-o-4_5
+#     SKIP_MOBILE_BUILD=1
+#     SKIP_DOCS_BUILD=1
+
+set -e
+
+export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-./torch_compile_cache}"
+
+rm -rf /home/xuewenyao/code/MiniCPM-o-Demo/tmp
+
+# ============ Parse script arguments ============
+GATEWAY_PROTO="https"
+GATEWAY_EXTRA_ARGS=""
+for arg in "$@"; do
+    case "$arg" in
+        --http)
+            GATEWAY_PROTO="http"
+            GATEWAY_EXTRA_ARGS="--http"
+            ;;
+    esac
+done
+
+# ============ 配置 ============
+PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
+VENV_PYTHON="${VENV_PYTHON:-/opt/conda/bin/python}"
+
+if [ ! -x "$VENV_PYTHON" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        VENV_PYTHON="$(command -v python3)"
+    else
+        echo "[Config] ERROR: Python not found. Set VENV_PYTHON=/path/to/python"
+        exit 1
+    fi
+fi
+
+read_config() {
+    "$VENV_PYTHON" -c "import sys; sys.path.insert(0, '$PROJECT_DIR'); from config import get_config; cfg=get_config(); print($1)"
+}
+
+if ! "$VENV_PYTHON" -c "import sys; sys.path.insert(0, '$PROJECT_DIR'); from config import get_config; get_config()" >/dev/null; then
+    echo "[Config] ERROR: failed to load config.json with $VENV_PYTHON"
+    exit 1
+fi
+
+GATEWAY_PORT=$(read_config "cfg.gateway_port")
+WORKER_BASE_PORT=$(read_config "cfg.worker_base_port")
+BACKEND_BASE_PORT="${BACKEND_BASE_PORT:-22500}"
+MODEL_PATH="${MODEL_PATH:-$(read_config "cfg.model.model_path or ''")}"
+
+# ============ 检测 GPU ============
+if [ -z "${CUDA_VISIBLE_DEVICES:-}" ]; then
+    NUM_GPUS=$(nvidia-smi --query-gpu=index --format=csv,noheader | wc -l)
+    GPU_LIST=$(seq 0 $((NUM_GPUS - 1)) | tr '\n' ',' | sed 's/,$//')
+else
+    GPU_LIST="$CUDA_VISIBLE_DEVICES"
+    NUM_GPUS=$(echo "$GPU_LIST" | tr ',' '\n' | wc -l)
+fi
+
+echo "=================================================="
+echo "  MiniCPMO45 Service Launcher"
+echo "=================================================="
+echo "  GPUs: $GPU_LIST ($NUM_GPUS)"
+echo "  Gateway: ${GATEWAY_PROTO}://localhost:$GATEWAY_PORT"
+echo "  Backends: localhost:$BACKEND_BASE_PORT ~ localhost:$((BACKEND_BASE_PORT + NUM_GPUS - 1)) (HTTP, internal)"
+echo "  Workers:  localhost:$WORKER_BASE_PORT ~ localhost:$((WORKER_BASE_PORT + NUM_GPUS - 1)) (HTTP, internal)"
+echo "  Model:    ${MODEL_PATH:-from config/default}"
+echo "=================================================="
+
+cd "$PROJECT_DIR"
+mkdir -p tmp data torch_compile_cache
+
+STARTED_PIDS=""
+cleanup_on_error() {
+    echo ""
+    echo "[Launcher] ERROR: startup failed, stopping processes started by this run..."
+    for pid in $STARTED_PIDS; do
+        kill "$pid" 2>/dev/null || true
+    done
+}
+trap cleanup_on_error ERR
+
+json_field_ready() {
+    local url="$1"
+    local expression="$2"
+    curl -s --max-time 2 "$url" 2>/dev/null | "$VENV_PYTHON" -c "import sys,json; d=json.load(sys.stdin); exit(0 if ($expression) else 1)" 2>/dev/null
+}
+
+wait_for_pid_health() {
+    local name="$1"
+    local pid_file="$2"
+    local url="$3"
+    local expression="$4"
+    local log_file="$5"
+    local max_retries="${6:-300}"
+    local retry=0
+    local pid
+
+    pid="$(cat "$pid_file" 2>/dev/null || true)"
+    while [ "$retry" -lt "$max_retries" ]; do
+        if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+            echo "[$name] FAILED: process exited. Check $log_file"
+            return 1
+        fi
+        if json_field_ready "$url" "$expression"; then
+            echo "[$name] Ready ✓"
+            return 0
+        fi
+        retry=$((retry + 1))
+        sleep 2
+    done
+
+    echo "[$name] FAILED: health check timed out. Check $log_file"
+    return 1
+}
+
+# ============ 构建移动端静态资源 ============
+# /mobile served by gateway reads from static/mobile/, so always refresh it
+# before starting the service. Set SKIP_MOBILE_BUILD=1 only for backend-only debug.
+if [ -f "$PROJECT_DIR/frontend/mobile/package.json" ]; then
+    if [ "${SKIP_MOBILE_BUILD:-0}" = "1" ]; then
+        echo "[Mobile] Skipping mobile build (SKIP_MOBILE_BUILD=1)"
+    else
+        echo "[Mobile] Building frontend/mobile -> static/mobile ..."
+        if command -v npm >/dev/null 2>&1; then
+            (cd "$PROJECT_DIR/frontend/mobile" && npm run build:static)
+        elif command -v bun >/dev/null 2>&1; then
+            (cd "$PROJECT_DIR/frontend/mobile" && bun run --bun build:static)
+        else
+            echo "[Mobile] ERROR: npm or bun is required to build frontend/mobile"
+            exit 1
+        fi
+        echo "[Mobile] Build complete ✓"
+    fi
+fi
+
+# ============ 构建文档静态资源 ============
+# /docs served by gateway reads from static/docs/, generated by docs-app.
+# Set SKIP_DOCS_BUILD=1 only when editing backend code without docs changes.
+if [ -f "$PROJECT_DIR/docs-app/package.json" ] && [ "${SKIP_DOCS_BUILD:-0}" = "1" ]; then
+    echo "[Docs] Skipping docs build (SKIP_DOCS_BUILD=1)"
+elif [ -f "$PROJECT_DIR/docs-app/package.json" ]; then
+    echo "[Docs] Building docs-app -> static/docs ..."
+    if ! command -v bun >/dev/null 2>&1; then
+        echo "[Docs] ERROR: bun is required to build docs-app"
+        exit 1
+    fi
+    (cd "$PROJECT_DIR/docs-app" && bun run build)
+    echo "[Docs] Build complete ✓"
+fi
+
+# ============ HTTPS 证书 ============
+if [ "$GATEWAY_PROTO" = "https" ]; then
+    if [ ! -f "$PROJECT_DIR/certs/cert.pem" ] || [ ! -f "$PROJECT_DIR/certs/key.pem" ]; then
+        if ! command -v openssl >/dev/null 2>&1; then
+            echo "[Certs] ERROR: certs/cert.pem or certs/key.pem missing, and openssl is unavailable"
+            exit 1
+        fi
+        echo "[Certs] Generating self-signed TLS certs..."
+        mkdir -p "$PROJECT_DIR/certs"
+        openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+            -keyout "$PROJECT_DIR/certs/key.pem" \
+            -out "$PROJECT_DIR/certs/cert.pem" \
+            -subj "/CN=localhost" >/dev/null 2>&1
+    fi
+fi
+
+# ============ 启动 Backends ============
+GPU_IDX=0
+MODEL_ARGS=()
+if [ -n "$MODEL_PATH" ]; then
+    MODEL_ARGS=(--model-path "$MODEL_PATH")
+fi
+
+for GPU_ID in $(echo "$GPU_LIST" | tr ',' ' '); do
+    BACKEND_PORT=$((BACKEND_BASE_PORT + GPU_IDX))
+
+    echo "[Backend $GPU_IDX] Starting on host GPU $GPU_ID, port $BACKEND_PORT..."
+
+    nohup env CUDA_VISIBLE_DEVICES=$GPU_ID PYTHONPATH=. "$VENV_PYTHON" -m py_backend.server \
+        --host 127.0.0.1 \
+        --port "$BACKEND_PORT" \
+        --gpu-id 0 \
+        --worker-index "$GPU_IDX" \
+        "${MODEL_ARGS[@]}" \
+        > "tmp/backend_${GPU_IDX}.log" 2>&1 &
+
+    echo $! > "tmp/backend_${GPU_IDX}.pid"
+    STARTED_PIDS="$STARTED_PIDS $!"
+    GPU_IDX=$((GPU_IDX + 1))
+done
+
+echo ""
+echo "Waiting for Backends to load models (~30-180s)..."
+
+for i in $(seq 0 $((NUM_GPUS - 1))); do
+    BACKEND_PORT=$((BACKEND_BASE_PORT + i))
+    wait_for_pid_health \
+        "Backend $i" \
+        "tmp/backend_${i}.pid" \
+        "http://localhost:$BACKEND_PORT/health" \
+        "d.get('status') == 'ready'" \
+        "tmp/backend_${i}.log" \
+        300
+done
+
+# ============ 启动 Workers ============
+WORKER_ADDRS=""
+GPU_IDX=0
+
+for GPU_ID in $(echo "$GPU_LIST" | tr ',' ' '); do
+    WORKER_PORT=$((WORKER_BASE_PORT + GPU_IDX))
+    BACKEND_PORT=$((BACKEND_BASE_PORT + GPU_IDX))
+    BACKEND_URL="http://127.0.0.1:$BACKEND_PORT"
+
+    echo "[Worker $GPU_IDX] Starting on port $WORKER_PORT -> $BACKEND_URL..."
+
+    nohup env PYTHONPATH=. "$VENV_PYTHON" worker.py \
+        --host 0.0.0.0 \
+        --port "$WORKER_PORT" \
+        --gpu-id "$GPU_ID" \
+        --worker-index "$GPU_IDX" \
+        --backend-server-url "$BACKEND_URL" \
+        > "tmp/worker_${GPU_IDX}.log" 2>&1 &
+
+    echo $! > "tmp/worker_${GPU_IDX}.pid"
+    STARTED_PIDS="$STARTED_PIDS $!"
+
+    if [ -z "$WORKER_ADDRS" ]; then
+        WORKER_ADDRS="localhost:$WORKER_PORT"
+    else
+        WORKER_ADDRS="$WORKER_ADDRS,localhost:$WORKER_PORT"
+    fi
+
+    GPU_IDX=$((GPU_IDX + 1))
+done
+
+echo ""
+echo "Waiting for Workers to become ready..."
+
+for i in $(seq 0 $((NUM_GPUS - 1))); do
+    WORKER_PORT=$((WORKER_BASE_PORT + i))
+    wait_for_pid_health \
+        "Worker $i" \
+        "tmp/worker_${i}.pid" \
+        "http://localhost:$WORKER_PORT/health" \
+        "bool(d.get('model_loaded'))" \
+        "tmp/worker_${i}.log" \
+        60
+done
+
+# ============ 启动 Gateway ============
+echo ""
+echo "[Gateway] Starting on port $GATEWAY_PORT..."
+
+nohup env PYTHONPATH=. "$VENV_PYTHON" gateway.py \
+    --port "$GATEWAY_PORT" \
+    --workers "$WORKER_ADDRS" \
+    $GATEWAY_EXTRA_ARGS \
+    > "tmp/gateway.log" 2>&1 &
+
+echo $! > "tmp/gateway.pid"
+STARTED_PIDS="$STARTED_PIDS $!"
+
+sleep 2
+
+CURL_FLAGS=""
+if [ "$GATEWAY_PROTO" = "https" ]; then
+    CURL_FLAGS="-k"
+fi
+
+if curl -s --max-time 2 $CURL_FLAGS "${GATEWAY_PROTO}://localhost:$GATEWAY_PORT/health" 2>/dev/null | "$VENV_PYTHON" -c "import sys,json; json.load(sys.stdin)" 2>/dev/null; then
+    echo "[Gateway] Ready ✓"
+else
+    echo "[Gateway] May still be starting. Check tmp/gateway.log"
+fi
+
+trap - ERR
+
+echo ""
+echo "=================================================="
+echo "  Service is running!"
+echo "  Chat Demo:  ${GATEWAY_PROTO}://localhost:$GATEWAY_PORT"
+echo "  Admin:      ${GATEWAY_PROTO}://localhost:$GATEWAY_PORT/admin"
+echo "  API Docs:   ${GATEWAY_PROTO}://localhost:$GATEWAY_PORT/docs"
+echo "  Backends:   localhost:$BACKEND_BASE_PORT ~ localhost:$((BACKEND_BASE_PORT + NUM_GPUS - 1))"
+echo "  Workers:    $WORKER_ADDRS"
+echo ""
+echo "  Logs:"
+echo "    Gateway:  tmp/gateway.log"
+echo "    Workers:  tmp/worker_*.log"
+echo "    Backends: tmp/backend_*.log"
+echo ""
+echo "  To stop:"
+echo "    kill \$(cat tmp/*.pid 2>/dev/null) 2>/dev/null"
+echo "=================================================="

@@ -162,6 +162,60 @@ class RecordingConfig(BaseModel):
     )
 
 
+class ClaudeAgentConfig(BaseModel):
+    """Claude Agent SDK 集成配置"""
+
+    enabled: bool = Field(
+        default=False,
+        description="是否在 MiniCPM 输出后触发 Claude Agent SDK 后台任务",
+    )
+    trigger_modes: List[str] = Field(
+        default_factory=lambda: ["video"],
+        description="触发 Claude 的 /v1/realtime mode 列表，例如 video/audio/chat",
+    )
+    allowed_tools: List[str] = Field(
+        default_factory=lambda: ["Read", "Glob", "Grep"],
+        description="Claude Agent SDK 可用工具。默认只读；需要执行任务时可加入 Edit/Write/Bash。",
+    )
+    permission_mode: Optional[str] = Field(
+        default=None,
+        description="Claude Agent SDK permission_mode，例如 acceptEdits。为空时使用 SDK 默认权限。",
+    )
+    cwd: Optional[str] = Field(
+        default=None,
+        description="Claude Agent SDK 工作目录覆盖项。为空时使用 workshop_dir/session_id。",
+    )
+    workshop_dir: str = Field(
+        default="workshop",
+        description="Claude 每个新 MiniCPM 对话创建独立工作目录的根目录。",
+    )
+    setting_sources: List[str] = Field(
+        default_factory=lambda: ["project"],
+        description="加载 Claude Code 文件系统设置的来源。生产多租户场景可设为空列表。",
+    )
+    include_partial_messages: bool = Field(
+        default=True,
+        description="是否启用 Claude Agent SDK 流式事件，用于前端实时日志。",
+    )
+    max_prompt_chars: int = Field(
+        default=4000,
+        description="发送给 Claude 的 MiniCPM 回答最大字符数",
+        ge=256,
+    )
+    prompt_template: str = Field(
+        default=(
+            "你是 Claude 后台代理。下面是 MiniCPM-o 在视频对话中刚刚给出的完整输出，请接管并直接回答用户。"
+            "尽量在一次回复中完整解决问题，不要把问题退回给用户，也不要要求用户确认后再继续。"
+            "信息不完整时，请基于上下文做合理假设并明确说明假设；优先给出最可能正确、可立即执行的答案。"
+            "只有在缺少的信息会导致高风险操作、不可逆损失或根本无法继续时，才允许提出一个必要的澄清问题。"
+            "如果包含任务请求，请在允许的工具权限内直接完成，并在最终回复中汇总结果；不要只描述计划。"
+            "普通问答请直接给出最终答案，不要复述这些规则。\n\n"
+            "来源: {source_mode}\n会话: {session_id}\n工作目录: {workspace_dir}\nMiniCPM 完整输出:\n{minicpm_answer}"
+        ),
+        description="Claude prompt 模板，可使用 {minicpm_answer}, {session_id}, {source_mode}, {workspace_dir}",
+    )
+
+
 class DuplexSectionConfig(BaseModel):
     """双工对话配置"""
 
@@ -200,6 +254,10 @@ class ServiceConfig(BaseModel):
     recording: RecordingConfig = Field(
         default_factory=RecordingConfig,
         description="Session 录制配置",
+    )
+    claude: ClaudeAgentConfig = Field(
+        default_factory=ClaudeAgentConfig,
+        description="Claude Agent SDK 集成配置",
     )
 
     # ========== 便捷属性（兼容旧代码） ==========

@@ -85,6 +85,7 @@ export class RealtimeSession {
     onRunningChange(running) {}
     onForceListenChange(active) {}
     onPauseStateChange(state) {}
+    onClaudeEvent(event) {}
     /** New: protocol event logged (for data flow panel). */
     onProtocolEvent(entry) {}
 
@@ -382,6 +383,18 @@ export class RealtimeSession {
 
             case 'response.output.delta':
                 this._handleOutputDelta(msg);
+                break;
+
+            case 'claude.started':
+            case 'claude.delta':
+            case 'claude.tool_start':
+            case 'claude.tool_delta':
+            case 'claude.tool_stop':
+            case 'claude.result':
+            case 'claude.error':
+            case 'claude.done':
+                this._logProtoEvent('server', type, msg.tool || msg.message || msg.text || '', msg);
+                this.onClaudeEvent(msg);
                 break;
 
             case 'session.closed':

@@ -1056,6 +1056,103 @@ function addSpeakEntry(text) {
 function updateFsSpeakText(text) { if (_fsSpeakEl) _fsSpeakEl.textContent = text; }
 function finishFsSpeak() { _fsSpeakEl = null; _fsSpeakMsgEl = null; }
 
+// ============================================================================
+// Claude Agent UI
+// ============================================================================
+const claudeLog = document.getElementById('claudeLog');
+const claudeEmpty = document.getElementById('claudeEmpty');
+const claudeStatus = document.getElementById('claudeStatus');
+const claudeTaskEls = new Map();
+
+function clearClaudeLog() {
+    if (!claudeLog) return;
+    claudeLog.innerHTML = '';
+    if (claudeEmpty) {
+        claudeEmpty.style.display = 'block';
+        claudeLog.appendChild(claudeEmpty);
+    }
+    if (claudeStatus) claudeStatus.textContent = 'idle';
+    claudeTaskEls.clear();
+}
+
+function appendClaudeEntry(text, className = '') {
+    if (!claudeLog) return null;
+    if (claudeEmpty) claudeEmpty.style.display = 'none';
+    const el = document.createElement('div');
+    el.className = `claude-entry ${className}`.trim();
+    el.textContent = text;
+    claudeLog.appendChild(el);
+    claudeLog.scrollTop = claudeLog.scrollHeight;
+    return el;
+}
+
+function getClaudeTaskEl(taskId) {
+    if (!taskId) return null;
+    let el = claudeTaskEls.get(taskId);
+    if (!el) {
+        el = appendClaudeEntry('', 'running');
+        if (el) claudeTaskEls.set(taskId, el);
+    }
+    return el;
+}
+
+function handleClaudeEvent(event) {
+    const taskId = event.task_id || 'default';
+    switch (event.type) {
+        case 'claude.started': {
+            if (claudeStatus) claudeStatus.textContent = 'running';
+            const el = getClaudeTaskEl(taskId);
+            if (el) {
+                const workspace = event.workspace_dir ? `Workspace: ${event.workspace_dir}\n` : '';
+                el.textContent = `Claude task started...\n${workspace}`;
+                el.dataset.hasStreamText = 'false';
+            }
+            break;
+        }
+        case 'claude.delta': {
+            const el = getClaudeTaskEl(taskId);
+            if (el) {
+                const text = event.text || '';
+                if (text) {
+                    el.textContent += text;
+                    el.dataset.hasStreamText = 'true';
+                }
+                claudeLog.scrollTop = claudeLog.scrollHeight;
+            }
+            break;
+        }
+        case 'claude.tool_start':
+            appendClaudeEntry(`Using ${event.tool || 'tool'}...`, 'tool');
+            break;
+        case 'claude.tool_delta':
+            if (event.text) appendClaudeEntry(`${event.tool || 'tool'} input: ${event.text}`, 'tool');
+            break;
+        case 'claude.tool_stop':
+            appendClaudeEntry(`${event.tool || 'tool'} done`, 'tool');
+            break;
+        case 'claude.result': {
+            const el = getClaudeTaskEl(taskId);
+            const hasStreamText = el?.dataset.hasStreamText === 'true';
+            if (event.result && el && !hasStreamText) {
+                el.textContent += String(event.result);
+            }
+            if (el) {
+                el.classList.remove('running');
+                el.classList.add('done');
+            }
+            if (claudeStatus) claudeStatus.textContent = event.subtype || 'complete';
+            break;
+        }
+        case 'claude.error':
+            appendClaudeEntry(event.message || 'Claude task failed', 'error');
+            if (claudeStatus) claudeStatus.textContent = 'error';
+            break;
+        case 'claude.done':
+            if (claudeStatus && claudeStatus.textContent !== 'error') claudeStatus.textContent = 'done';
+            break;
+    }
+}
+
 function updateTimeBadge(chunks) {
     const m = Math.floor(chunks / 60);
     const s = chunks % 60;
@@ -1418,6 +1515,7 @@ async function startSession() {
     if (currentMode === 'file' && !selectedFile) { alert('Please select a video file first.'); return; }
 
     clearConversation();
+    clearClaudeLog();
     metricsPanel.update({ type: 'state', sessionState: 'Starting...' });
     setStatusLamp('preparing');
     metricsPanel.reset();
@@ -1466,6 +1564,7 @@ async function startSession() {
     });
     session.onMetrics = (data) => metricsPanel.update(data);
     session.onSystemLog = addSystemEntry;
+    session.onClaudeEvent = handleClaudeEvent;
     session.onSpeakStart = (text) => {
         const handle = addSpeakEntry(text);
         if (sessionRecorder) sessionRecorder.setSubtitleText(text);

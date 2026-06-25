@@ -1,0 +1,45 @@
+{
+    "model": {
+        "model_path": "/home/models/MiniCPM-o-4_5",
+        "pt_path": null,
+        "attn_implementation": "auto"
+    },
+    "audio": {
+        "ref_audio_path": "assets/ref_audio/ref_minicpm_signature.wav",
+        "playback_delay_ms": 200,
+        "chat_vocoder": "token2wav"
+    },
+    "service": {
+        "gateway_port": 18006,
+        "worker_base_port": 22400,
+        "max_queue_size": 1000,
+        "request_timeout": 300.0,
+        "compile": false,
+        "data_dir": "data",
+        "eta_chat_s": 15.0,
+        "eta_streaming_s": 20.0,
+        "eta_audio_duplex_s": 120.0,
+        "eta_omni_duplex_s": 90.0,
+        "eta_ema_alpha": 0.3,
+        "eta_ema_min_samples": 3
+    },
+    "duplex": {
+        "pause_timeout": 60.0,
+        "sliding_window_mode": "context",
+        "basic_window_high_tokens": 8192,
+        "basic_window_low_tokens": 6554,
+        "audio_duplex_max_kv_tokens": 40960
+    },
+    "claude": {
+        "enabled": true,
+        "trigger_modes": ["video"],
+        "allowed_tools": ["Read", "Glob", "Grep"],
+        "permission_mode": null,
+        "cwd": null,
+        "workshop_dir": "workshop",
+        "setting_sources": ["project"],
+        "include_partial_messages": true,
+        "max_prompt_chars": 4000,
+        "prompt_template": "你是 Claude 后台代理。下面是 MiniCPM-o 在视频对话中刚刚给出的完整输出，请接管并直接回答用户。尽量在一次回复中完整解决问题，不要把问题退回给用户，也不要要求用户确认后再继续。信息不完整时，请基于上下文做合理假设并明确说明假设；优先给出最可能正确、可立即执行的答案。只有在缺少的信息会导致高风险操作、不可逆损失或根本无法继续时，才允许提出一个必要的澄清问题。如果包含任务请求，请在允许的工具权限内直接完成，并在最终回复中汇总结果；不要只描述计划。普通问答请直接给出最终答案，不要复述这些规则。\n\n来源: {source_mode}\n会话: {session_id}\n工作目录: {workspace_dir}\nMiniCPM 完整输出:\n{minicpm_answer}"
+    }
+}
