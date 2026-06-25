@@ -22,9 +22,9 @@ Worker 和 Gateway 统一读取此文件。
 import json
 import logging
 import os
-from typing import List, Optional
+from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -223,6 +223,49 @@ class DuplexSectionConfig(BaseModel):
         default=60.0,
         description="Duplex 暂停超时（秒），超时后释放 Worker",
     )
+    sliding_window_mode: Literal["off", "basic", "context"] = Field(
+        default="context",
+        description="Duplex KV cache 滑窗模式：off/basic/context。context 会保留历史摘要。",
+    )
+    basic_window_high_tokens: int = Field(
+        default=8192,
+        ge=1,
+        description="basic 模式滑窗高水位 token 数，超过后触发裁剪。",
+    )
+    basic_window_low_tokens: int = Field(
+        default=6554,
+        ge=1,
+        description="basic 滑窗低水位 token 数，裁剪后保留到该规模。",
+    )
+    context_previous_max_tokens: int = Field(
+        default=500,
+        ge=1,
+        description="context 模式中写入 previous 摘要块的最大 token 数。",
+    )
+    context_max_units: int = Field(
+        default=24,
+        ge=1,
+        description="context 模式保留的最近 duplex unit 数，超过后触发 context 滑窗。",
+    )
+
+    @model_validator(mode="after")
+    def validate_window_watermarks(self) -> "DuplexSectionConfig":
+        if self.basic_window_low_tokens > self.basic_window_high_tokens:
+            raise ValueError(
+                "duplex.basic_window_low_tokens must be <= "
+                "duplex.basic_window_high_tokens"
+            )
+        return self
+
+    def to_model_duplex_config(self) -> dict:
+        """返回模型 DuplexCapability 识别的滑窗参数。"""
+        return {
+            "sliding_window_mode": self.sliding_window_mode,
+            "basic_window_high_tokens": self.basic_window_high_tokens,
+            "basic_window_low_tokens": self.basic_window_low_tokens,
+            "context_previous_max_tokens": self.context_previous_max_tokens,
+            "context_max_units": self.context_max_units,
+        }
 
 
 # ============ 顶层配置 ============

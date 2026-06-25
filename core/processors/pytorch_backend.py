@@ -32,6 +32,7 @@ class PyTorchBackend:
         pt_path: Optional[str] = None,
         ref_audio_path: Optional[str] = None,
         duplex_pause_timeout: float = 60.0,
+        duplex_config: Optional[Dict[str, Any]] = None,
         compile: bool = False,
         chat_vocoder: str = "token2wav",
         attn_implementation: str = "auto",
@@ -41,6 +42,7 @@ class PyTorchBackend:
         self.pt_path = pt_path
         self.ref_audio_path = ref_audio_path
         self.duplex_pause_timeout = duplex_pause_timeout
+        self.duplex_config = DuplexConfig(**duplex_config) if duplex_config else DuplexConfig()
         self.compile = compile
         self.chat_vocoder = chat_vocoder
         self.attn_implementation = attn_implementation
@@ -62,6 +64,7 @@ class PyTorchBackend:
             model_path=self.model_path,
             pt_path=self.pt_path,
             ref_audio_path=self.ref_audio_path,
+            duplex_config=self.duplex_config,
             compile=self.compile,
             chat_vocoder=self.chat_vocoder,
             attn_implementation=self.attn_implementation,
@@ -240,7 +243,9 @@ class PyTorchBackend:
         if self.processor is None or not config:
             return
         duplex_view = self.processor.set_duplex_mode()
-        duplex_view.config = DuplexConfig(**config)
+        merged_config = duplex_view.config.model_dump()
+        merged_config.update(config)
+        duplex_view.config = DuplexConfig(**merged_config)
 
     def duplex_prepare(
         self,
@@ -359,4 +364,3 @@ class PyTorchBackend:
         half_duplex_view = self.processor.set_half_duplex_mode()
         half_duplex_view._model.reset_session(reset_token2wav_cache=False)
         logger.info(f"[GPU {self.gpu_id}] Half-Duplex model session reset (KV cache cleared)")
-

@@ -16,6 +16,7 @@ def create_backend(config: Dict[str, Any]) -> Any:
         pt_path=config.get("pt_path"),
         ref_audio_path=config.get("ref_audio_path"),
         duplex_pause_timeout=config.get("duplex_pause_timeout", 60.0),
+        duplex_config=config.get("duplex_config"),
         compile=config.get("compile", False),
         chat_vocoder=config.get("chat_vocoder", "token2wav"),
         attn_implementation=config.get("attn_implementation", "auto"),

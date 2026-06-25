@@ -132,9 +132,9 @@ processor.prefill(new_audio_chunk)
 ```
 """
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from core.schemas.common import TTSSamplingParams
 
@@ -284,6 +284,40 @@ class DuplexConfig(BaseModel):
         16000, 
         description="输入音频采样率（必须 16000）"
     )
+
+    # KV cache 滑动窗口 / context 记忆
+    sliding_window_mode: Literal["off", "basic", "context"] = Field(
+        "context",
+        description="滑窗模式：off=关闭，basic=基础滑窗，context=滑窗并保留历史摘要",
+    )
+    basic_window_high_tokens: int = Field(
+        8192,
+        ge=1,
+        description="basic 模式滑窗高水位 token 数",
+    )
+    basic_window_low_tokens: int = Field(
+        6554,
+        ge=1,
+        description="basic 滑窗低水位 token 数",
+    )
+    context_previous_max_tokens: int = Field(
+        500,
+        ge=1,
+        description="context 模式写入 previous 摘要块的最大 token 数",
+    )
+    context_max_units: int = Field(
+        24,
+        ge=1,
+        description="context 模式保留最近 duplex unit 数，超过后按 unit 滑窗并写入 previous 摘要",
+    )
+
+    @model_validator(mode="after")
+    def validate_window_watermarks(self) -> "DuplexConfig":
+        if self.basic_window_low_tokens > self.basic_window_high_tokens:
+            raise ValueError(
+                "basic_window_low_tokens must be <= basic_window_high_tokens"
+            )
+        return self
 
 
 # =============================================================================
@@ -689,5 +723,3 @@ class DuplexOfflineOutput(BaseModel):
         default_factory=list, 
         description="每个 chunk 的结果"
     )
-
-

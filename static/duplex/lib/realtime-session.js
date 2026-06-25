@@ -619,15 +619,9 @@ export class RealtimeSession {
     }
 
     _checkKvCache(result) {
-        const maxKv = this.config.getMaxKvTokens();
         const curKv = result.kv_cache_length;
         if (curKv !== undefined && curKv > 0) {
-            if (curKv >= maxKv) {
-                this.onSystemLog(`⚠ KV cache (${curKv.toLocaleString()}) reached limit. Auto-stopping.`);
-                setTimeout(() => this.stop(), 0);
-            } else if (this._lastKvCacheLength > 0 && curKv < this._lastKvCacheLength) {
-                const prev = this._lastKvCacheLength;
-                this.onSystemLog(`✂ KV pruned: ${prev.toLocaleString()} → ${curKv.toLocaleString()}`);
+            if (this._lastKvCacheLength > 0 && curKv < this._lastKvCacheLength) {
                 if (this.config.getStopOnSlidingWindow()) {
                     this.onSystemLog('⚠ Stop-on-sliding-window. Auto-stopping.');
                     setTimeout(() => this.stop(), 0);

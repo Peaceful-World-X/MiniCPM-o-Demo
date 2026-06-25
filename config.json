@@ -14,7 +14,7 @@
         "worker_base_port": 22400,
         "max_queue_size": 1000,
         "request_timeout": 300.0,
-        "compile": false,
+        "compile": true,
         "data_dir": "data",
         "eta_chat_s": 15.0,
         "eta_streaming_s": 20.0,
@@ -28,6 +28,8 @@
         "sliding_window_mode": "context",
         "basic_window_high_tokens": 8192,
         "basic_window_low_tokens": 6554,
+        "context_previous_max_tokens": 500,
+        "context_max_units": 64,
         "audio_duplex_max_kv_tokens": 40960
     },
     "claude": {

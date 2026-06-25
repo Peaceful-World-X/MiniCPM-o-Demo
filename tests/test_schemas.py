@@ -476,6 +476,11 @@ class TestDuplexSchemas:
         assert config.ls_mode == "explicit"
         assert config.max_new_speak_tokens_per_chunk == 20
         assert config.temperature == 0.7
+        assert config.sliding_window_mode == "context"
+        assert config.basic_window_high_tokens == 8192
+        assert config.basic_window_low_tokens == 6554
+        assert config.context_previous_max_tokens == 500
+        assert config.context_max_units == 24
     
     def test_duplex_config_custom(self):
         """DuplexConfig 自定义值"""
@@ -484,10 +489,20 @@ class TestDuplexSchemas:
             generate_audio=False,
             temperature=0.5,
             top_k=50,
+            sliding_window_mode="context",
+            basic_window_high_tokens=8192,
+            basic_window_low_tokens=6554,
+            context_previous_max_tokens=600,
+            context_max_units=32,
         )
         assert config.generate_audio is False
         assert config.temperature == 0.5
         assert config.top_k == 50
+        assert config.sliding_window_mode == "context"
+        assert config.basic_window_high_tokens == 8192
+        assert config.basic_window_low_tokens == 6554
+        assert config.context_previous_max_tokens == 600
+        assert config.context_max_units == 32
     
     def test_duplex_prepare_request(self):
         """DuplexPrepareRequest"""

@@ -24,7 +24,12 @@
         "eta_ema_min_samples": 3
     },
     "duplex": {
-        "pause_timeout": 60.0
+        "pause_timeout": 60.0,
+        "sliding_window_mode": "context",
+        "basic_window_high_tokens": 8192,
+        "basic_window_low_tokens": 6554,
+        "context_previous_max_tokens": 500,
+        "context_max_units": 24
     },
     "claude": {
         "enabled": false,

@@ -645,6 +645,7 @@ def main() -> None:
         "pt_path": args.pt_path or cfg.model.pt_path,
         "ref_audio_path": args.ref_audio_path or cfg.ref_audio_path,
         "duplex_pause_timeout": args.duplex_pause_timeout or cfg.duplex_pause_timeout,
+        "duplex_config": cfg.duplex.to_model_duplex_config(),
         "compile": cfg.compile,
         "chat_vocoder": cfg.chat_vocoder,
         "attn_implementation": cfg.attn_implementation,

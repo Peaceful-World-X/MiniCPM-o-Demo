@@ -1422,7 +1422,6 @@ async def realtime_ws(ws: WebSocket):
         await ws.close(code=1008, reason=f"Unsupported realtime mode: {mode}")
         return
 
-    max_duration_s = 300 if mode == "video" else 600
     request_type = "omni_duplex" if mode == "video" else "audio_duplex"
 
     await _api_worker_passthrough_ws(
@@ -1433,7 +1432,7 @@ async def realtime_ws(ws: WebSocket):
         session_id=session_id,
         source_channel="realtime_api",
         source_mode=mode,
-        max_duration_s=max_duration_s,
+        max_duration_s=None,
     )
 
 
