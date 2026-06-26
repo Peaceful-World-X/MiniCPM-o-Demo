@@ -64,6 +64,9 @@ class BackendRuntimeSession:
     async def push(self, input_payload: Dict[str, Any]) -> None:
         await self.backend.push(input_payload)
 
+    async def agent_speak(self, payload: Dict[str, Any]) -> None:
+        await self.backend.send_event("agent.speak", payload)
+
     async def pull(self) -> RuntimeEvent:
         event = await self.backend.pull()
         return backend_event_to_runtime_event(event)

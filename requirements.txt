@@ -35,6 +35,7 @@ numpy>=2.2.0
 # Utilities
 tqdm>=4.67.0
 claude-agent-sdk
+openai-codex
 
 # Dev / Test
 pytest>=9.0.0

@@ -1009,6 +1009,7 @@ const fsChatInner = document.getElementById('fsChatInner');
 const FS_CHAT_MAX = 12;
 let _fsSpeakEl = null;
 let _fsSpeakMsgEl = null;
+let _lastSpeakBodyEl = null;
 
 function _fsPushAiMsg(text) {
     const el = document.createElement('div');
@@ -1027,6 +1028,9 @@ function clearConversation() {
     conversationLog.appendChild(convEmpty);
     fsChatInner.innerHTML = '';
     _fsSpeakEl = null; _fsSpeakMsgEl = null;
+    _lastSpeakBodyEl = null;
+    conversationAgentStatusEls.clear();
+    agentTaskStartTimes.clear();
 }
 
 function addSystemEntry(text) {
@@ -1042,11 +1046,37 @@ function addSpeakEntry(text) {
     convEmpty.style.display = 'none';
     const el = document.createElement('div');
     el.className = 'conv-entry speak';
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'conv-body';
     const textEl = document.createElement('div');
     textEl.className = 'conv-text';
     textEl.textContent = text;
     el.innerHTML = `<div class="conv-icon">&#x1F916;</div>`;
-    el.appendChild(textEl);
+    bodyEl.appendChild(textEl);
+    el.appendChild(bodyEl);
+    conversationLog.appendChild(el);
+    conversationLog.scrollTop = conversationLog.scrollHeight;
+    _lastSpeakBodyEl = bodyEl;
+    _fsSpeakEl = _fsPushAiMsg(text);
+    return textEl;
+}
+
+function addAgentResultEntry(text) {
+    convEmpty.style.display = 'none';
+    const el = document.createElement('div');
+    el.className = 'conv-entry agent-result';
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'conv-body';
+    const labelEl = document.createElement('div');
+    labelEl.className = 'conv-agent-result-label';
+    labelEl.textContent = '后台Agent结果';
+    const textEl = document.createElement('div');
+    textEl.className = 'conv-text';
+    textEl.textContent = text;
+    el.innerHTML = `<div class="conv-icon">A</div>`;
+    bodyEl.appendChild(labelEl);
+    bodyEl.appendChild(textEl);
+    el.appendChild(bodyEl);
     conversationLog.appendChild(el);
     conversationLog.scrollTop = conversationLog.scrollHeight;
     _fsSpeakEl = _fsPushAiMsg(text);
@@ -1056,6 +1086,14 @@ function addSpeakEntry(text) {
 function updateFsSpeakText(text) { if (_fsSpeakEl) _fsSpeakEl.textContent = text; }
 function finishFsSpeak() { _fsSpeakEl = null; _fsSpeakMsgEl = null; }
 
+function playAgentResult(text) {
+    const content = String(text || '').trim();
+    if (!content) return;
+    addAgentResultEntry(content);
+    if (sessionRecorder) sessionRecorder.setSubtitleText(content);
+    finishFsSpeak();
+}
+
 // ============================================================================
 // Claude Agent UI
 // ============================================================================
@@ -1063,6 +1101,45 @@ const claudeLog = document.getElementById('claudeLog');
 const claudeEmpty = document.getElementById('claudeEmpty');
 const claudeStatus = document.getElementById('claudeStatus');
 const claudeTaskEls = new Map();
+const conversationAgentStatusEls = new Map();
+const agentTaskStartTimes = new Map();
+
+function formatAgentElapsed(taskId) {
+    const startedAt = agentTaskStartTimes.get(taskId);
+    if (!startedAt) return '';
+    const elapsedS = Math.max(0, (performance.now() - startedAt) / 1000);
+    if (elapsedS < 60) return `${elapsedS.toFixed(1)}s`;
+    const minutes = Math.floor(elapsedS / 60);
+    const seconds = Math.round(elapsedS % 60).toString().padStart(2, '0');
+    return `${minutes}m${seconds}s`;
+}
+
+function getConversationAgentStatusEl(taskId) {
+    if (!taskId || !_lastSpeakBodyEl) return null;
+    let el = conversationAgentStatusEls.get(taskId);
+    if (!el) {
+        el = document.createElement('div');
+        el.className = 'conv-agent-status running';
+        _lastSpeakBodyEl.appendChild(el);
+        conversationAgentStatusEls.set(taskId, el);
+        conversationLog.scrollTop = conversationLog.scrollHeight;
+    }
+    return el;
+}
+
+function setConversationAgentStatus(el, state, title, detail = '') {
+    el.className = `conv-agent-status ${state}`;
+    el.innerHTML = `
+        <span class="conv-agent-dot" aria-hidden="true"></span>
+        <span class="conv-agent-status-copy">
+            <span class="conv-agent-status-title"></span>
+            ${detail ? '<span class="conv-agent-status-detail"></span>' : ''}
+        </span>
+    `;
+    el.querySelector('.conv-agent-status-title').textContent = title;
+    const detailEl = el.querySelector('.conv-agent-status-detail');
+    if (detailEl) detailEl.textContent = detail;
+}
 
 function clearClaudeLog() {
     if (!claudeLog) return;
@@ -1098,56 +1175,70 @@ function getClaudeTaskEl(taskId) {
 
 function handleClaudeEvent(event) {
     const taskId = event.task_id || 'default';
+    const isCodex = event.type.startsWith('codex.');
+    const label = isCodex ? 'Codex' : 'Claude';
     switch (event.type) {
-        case 'claude.started': {
+        case 'claude.started':
+        case 'codex.started': {
+            agentTaskStartTimes.set(taskId, performance.now());
+            const el = getClaudeTaskEl(taskId);
+            if (el && !el.textContent.trim()) {
+                el.textContent = `${label} agent 已启动，正在处理...`;
+            }
+            const statusEl = getConversationAgentStatusEl(taskId);
+            if (statusEl) {
+                setConversationAgentStatus(statusEl, 'running', '后台Agent运行中', '正在处理任务');
+            }
             if (claudeStatus) claudeStatus.textContent = 'running';
-            const el = getClaudeTaskEl(taskId);
-            if (el) {
-                const workspace = event.workspace_dir ? `Workspace: ${event.workspace_dir}\n` : '';
-                el.textContent = `Claude task started...\n${workspace}`;
-                el.dataset.hasStreamText = 'false';
-            }
-            break;
-        }
-        case 'claude.delta': {
-            const el = getClaudeTaskEl(taskId);
-            if (el) {
-                const text = event.text || '';
-                if (text) {
-                    el.textContent += text;
-                    el.dataset.hasStreamText = 'true';
-                }
-                claudeLog.scrollTop = claudeLog.scrollHeight;
-            }
             break;
         }
         case 'claude.tool_start':
-            appendClaudeEntry(`Using ${event.tool || 'tool'}...`, 'tool');
-            break;
+        case 'codex.tool':
         case 'claude.tool_delta':
-            if (event.text) appendClaudeEntry(`${event.tool || 'tool'} input: ${event.text}`, 'tool');
-            break;
         case 'claude.tool_stop':
-            appendClaudeEntry(`${event.tool || 'tool'} done`, 'tool');
+        case 'claude.delta':
+        case 'codex.delta':
+        case 'codex.turn_completed':
             break;
-        case 'claude.result': {
+        case 'claude.result':
+        case 'codex.result': {
             const el = getClaudeTaskEl(taskId);
-            const hasStreamText = el?.dataset.hasStreamText === 'true';
-            if (event.result && el && !hasStreamText) {
-                el.textContent += String(event.result);
+            const resultText = String(event.result || '').trim();
+            if (resultText && el) {
+                el.textContent = resultText;
+                if (el.dataset.played !== 'true') {
+                    playAgentResult(resultText);
+                    el.dataset.played = 'true';
+                }
             }
             if (el) {
                 el.classList.remove('running');
                 el.classList.add('done');
             }
+            const statusEl = conversationAgentStatusEls.get(taskId);
+            if (statusEl) {
+                const elapsed = formatAgentElapsed(taskId);
+                setConversationAgentStatus(statusEl, 'done', '后台Agent已完成', elapsed ? `用时 ${elapsed}` : '');
+            }
+            agentTaskStartTimes.delete(taskId);
             if (claudeStatus) claudeStatus.textContent = event.subtype || 'complete';
             break;
         }
         case 'claude.error':
-            appendClaudeEntry(event.message || 'Claude task failed', 'error');
+        case 'codex.error':
+            appendClaudeEntry(event.message || `${label} task failed`, 'error');
+            {
+                const statusEl = conversationAgentStatusEls.get(taskId);
+                if (statusEl) {
+                    const elapsed = formatAgentElapsed(taskId);
+                    setConversationAgentStatus(statusEl, 'error', '后台Agent失败', elapsed ? `用时 ${elapsed}` : '');
+                }
+                agentTaskStartTimes.delete(taskId);
+            }
             if (claudeStatus) claudeStatus.textContent = 'error';
             break;
         case 'claude.done':
+        case 'codex.done':
             if (claudeStatus && claudeStatus.textContent !== 'error') claudeStatus.textContent = 'done';
             break;
     }

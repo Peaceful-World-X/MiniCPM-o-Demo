@@ -393,6 +393,13 @@ export class RealtimeSession {
             case 'claude.result':
             case 'claude.error':
             case 'claude.done':
+            case 'codex.started':
+            case 'codex.delta':
+            case 'codex.tool':
+            case 'codex.turn_completed':
+            case 'codex.result':
+            case 'codex.error':
+            case 'codex.done':
                 this._logProtoEvent('server', type, msg.tool || msg.message || msg.text || '', msg);
                 this.onClaudeEvent(msg);
                 break;

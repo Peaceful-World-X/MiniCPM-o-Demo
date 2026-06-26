@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
 import numpy as np
+import soundfile as sf
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 
 from core.processors.backend_factory import create_backend
@@ -106,6 +107,22 @@ def _extract_audio_base64(payload: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _load_ref_audio(path: Optional[str]) -> Optional[np.ndarray]:
+    if not path:
+        return None
+    try:
+        audio, sr = sf.read(path, dtype="float32", always_2d=False)
+        if getattr(audio, "ndim", 1) > 1:
+            audio = audio.mean(axis=1)
+        if sr != 16000:
+            import librosa
+            audio = librosa.resample(audio, orig_sr=sr, target_sr=16000)
+        return np.asarray(audio, dtype=np.float32)
+    except Exception:
+        logger.exception("failed to load agent TTS ref audio: %s", path)
+        return None
+
+
 def _result_metrics(result: Any, base: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     metrics = dict(base or {})
     for attr, key in (
@@ -166,8 +183,12 @@ class BackendProtocolSession:
         self._finalize_task: Optional[asyncio.Task[None]] = None
         self._op_lock = asyncio.Lock()
         self._active_response_id: Optional[str] = None
+        self._agent_tts_ref_audio: Optional[np.ndarray] = None
 
     async def send(self, event_type: str, **fields: Any) -> None:
+        if self.closed and event_type != "session.closed":
+            logger.info("skip send on closed session: session=%s event=%s", self.session_id, event_type)
+            return
         data = {"type": event_type, **{k: v for k, v in fields.items() if v is not None}}
         data["server_send_ts"] = time.time()
         await self.ws.send_json(data)
@@ -273,7 +294,132 @@ class BackendProtocolSession:
                 sampling=config or None,
             )
         finally:
+            self._agent_tts_ref_audio = _load_ref_audio(refs.tts_ref_audio_path)
             refs.cleanup()
+
+    async def speak_agent_text(self, payload: Dict[str, Any]) -> None:
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            logger.info("agent.speak ignored empty text: session=%s", self.session_id)
+            return
+        logger.info(
+            "agent.speak received: session=%s chars=%s response_id=%s",
+            self.session_id,
+            len(text),
+            payload.get("response_id"),
+        )
+        async with self._op_lock:
+            if self.mode == "full_duplex":
+                await self._wait_finalize()
+
+            response_id = str(payload.get("response_id") or f"agent_speak_{uuid.uuid4().hex[:12]}")
+            input_id = payload.get("input_id")
+            prompt = (
+                "请直接朗读下面这段文字。只输出原文内容，不要解释、不要改写、不要添加前后缀。\n"
+                f"{text}"
+            )
+            request_payload = {
+                "messages": [{"role": "user", "content": prompt}],
+                "streaming": True,
+                "generation": {"max_new_tokens": max(64, min(1024, len(text) + 64)), "length_penalty": 1.1},
+                "tts": {"enabled": True},
+                "use_tts_template": True,
+                "enable_thinking": False,
+            }
+            request = parse_worker_chat_request_message({"type": "chat.request", "payload": request_payload})
+            messages = parse_raw_messages(request.messages)
+            model_msgs = convert_to_model_msgs(messages)
+            speak_session_id = f"{self.session_id}_agent_speak_{uuid.uuid4().hex[:8]}"
+            logger.info(
+                "agent.speak prefill start: session=%s speak_session=%s max_new_tokens=%s",
+                self.session_id,
+                speak_session_id,
+                request.max_new_tokens,
+            )
+
+            await asyncio.to_thread(
+                self.backend.chat_prefill,
+                session_id=speak_session_id,
+                msgs=model_msgs,
+                omni_mode=False,
+                max_slice_nums=None,
+                use_tts_template=True,
+                enable_thinking=False,
+            )
+            logger.info("agent.speak init tts: session=%s ref_audio=%s", self.session_id, self._agent_tts_ref_audio is not None)
+            await asyncio.to_thread(self.backend.chat_init_tts, self._agent_tts_ref_audio)
+            await self._stream_agent_speech(request, response_id=response_id, input_id=input_id, session_id=speak_session_id)
+
+    async def _stream_agent_speech(
+        self,
+        request: Any,
+        *,
+        response_id: str,
+        input_id: Optional[str],
+        session_id: str,
+    ) -> None:
+        queue: asyncio.Queue = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def _run_generate() -> None:
+            try:
+                for chunk in self.backend.chat_streaming_generate(
+                    session_id=session_id,
+                    generate_audio=True,
+                    max_new_tokens=request.max_new_tokens,
+                    length_penalty=request.length_penalty,
+                ):
+                    loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
+                loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+            except Exception as exc:
+                loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+
+        task = loop.run_in_executor(None, _run_generate)
+        audio_chunks = 0
+        try:
+            while True:
+                tag, item = await queue.get()
+                if tag == "chunk":
+                    if item.audio_data:
+                        audio_chunks += 1
+                        await self.send_output_delta(
+                            "audio",
+                            session_id=self.session_id,
+                            response_id=response_id,
+                            input_id=input_id,
+                            audio=item.audio_data,
+                            agent_speech=True,
+                        )
+                    continue
+                if tag == "done":
+                    logger.info(
+                        "agent.speak done: session=%s response_id=%s audio_chunks=%s",
+                        self.session_id,
+                        response_id,
+                        audio_chunks,
+                    )
+                    await self.send_output_delta(
+                        "listen",
+                        session_id=self.session_id,
+                        response_id=response_id,
+                        input_id=input_id,
+                        agent_speech=True,
+                        metrics=self._safe_metrics(),
+                    )
+                    await self.send(
+                        "response.done",
+                        session_id=self.session_id,
+                        response_id=response_id,
+                        input_id=input_id,
+                        reason="agent_speak",
+                        metrics=self._safe_metrics(),
+                    )
+                    return
+                if tag == "error":
+                    raise item
+        finally:
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(task, timeout=5.0)
 
     async def _push_turn_based(self, payload: Dict[str, Any]) -> None:
         async with self._op_lock:
@@ -583,6 +729,9 @@ async def backend_ws(ws: WebSocket) -> None:
             if msg_type == "input.append":
                 await session.push(message)
                 continue
+            if msg_type == "agent.speak":
+                await session.speak_agent_text(_payload(message))
+                continue
             # close 只走 HTTP unary 控制通道（见协议 network §3.2），WS 上不接受 close
             raise RuntimeError(f"unsupported message type: {msg_type}")
 
@@ -591,7 +740,11 @@ async def backend_ws(ws: WebSocket) -> None:
             await session.close(reason="client_disconnected", emit_event=False)
     except Exception as exc:
         if session is not None:
-            await session.fatal("backend_error", message=str(exc))
+            message = str(exc)
+            if session.closed and "Cannot call \"send\" once a close message has been sent" in message:
+                logger.info("Ignoring send-after-close during backend session shutdown: session=%s", session.session_id)
+            else:
+                await session.fatal("backend_error", message=message)
         else:
             with suppress(Exception):
                 await ws.close(code=1011, reason="backend_error")

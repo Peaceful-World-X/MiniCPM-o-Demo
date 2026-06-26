@@ -41,6 +41,25 @@
         "setting_sources": ["project"],
         "include_partial_messages": true,
         "max_prompt_chars": 4000,
-        "prompt_template": "你是 Claude 后台代理。下面是 MiniCPM-o 在视频对话中刚刚给出的完整输出，请接管并直接回答用户。尽量在一次回复中完整解决问题，不要把问题退回给用户，也不要要求用户确认后再继续。信息不完整时，请基于上下文做合理假设并明确说明假设；优先给出最可能正确、可立即执行的答案。只有在缺少的信息会导致高风险操作、不可逆损失或根本无法继续时，才允许提出一个必要的澄清问题。如果包含任务请求，请在允许的工具权限内直接完成，并在最终回复中汇总结果；不要只描述计划。普通问答请直接给出最终答案，不要复述这些规则。\n\n来源: {source_mode}\n会话: {session_id}\n工作目录: {workspace_dir}\nMiniCPM 完整输出:\n{minicpm_answer}"
+        "context_memory_enabled": true,
+        "context_window_tokens": 258400,
+        "context_reserve_tokens": 16000,
+        "context_summary_max_chars": 24000,
+        "prompt_template": "你是 Claude 后台代理。下面是 MiniCPM-o 在视频对话中刚刚给出的完整输出，请接管并直接回答用户。尽量在一次回复中完整解决问题，不要把问题退回给用户，也不要要求用户确认后再继续。信息不完整时，请基于上下文做合理假设并明确说明假设；优先给出最可能正确、可立即执行的答案。只有在缺少的信息会导致高风险操作、不可逆损失或根本无法继续时，才允许提出一个必要的澄清问题。如果包含任务请求，请在允许的工具权限内直接完成，并在最终回复中汇总结果；不要只描述计划。默认地点是北京；用户没有明确地点，或使用“本地、这里、附近、当前城市”等说法时，按北京处理；用户明确给出地点时，以用户地点为准。如果任务只是查询今天日期、当前时间或当前星期，且没有明确时区或地点，请直接使用系统提示中提供的当前北京时间回答，不要调用工具或终端。最终回复只输出用户可用的精简结果；不要输出“我会...”“我正在...”“正在查询...”“优先使用...”“我改用...”“按 MiniCPM 转述的真实意图...”等过程说明。普通问答请直接给出最终答案，不要复述这些规则。\n\n来源: {source_mode}\n会话: {session_id}\n工作目录: {workspace_dir}\nMiniCPM 完整输出:\n{minicpm_answer}"
+    },
+    "codex": {
+        "enabled": false,
+        "trigger_modes": ["video"],
+        "model": "gpt-5.4",
+        "sandbox": "workspace_write",
+        "codex_bin": null,
+        "cwd": null,
+        "workshop_dir": "workshop_codex",
+        "max_prompt_chars": 4000,
+        "context_memory_enabled": true,
+        "context_window_tokens": 258400,
+        "context_reserve_tokens": 16000,
+        "context_summary_max_chars": 24000,
+        "prompt_template": "你是 Codex 后台代理。下面是 MiniCPM-o 在视频对话中刚刚给出的完整输出，请把它当成用户意图线索，必要时调用 Codex 的工具完成代码、文件或工程任务。如果 MiniCPM 的输出包含真实世界查询、天气、新闻、地点等非代码任务，请在可用工具和网络权限范围内核验；不能核验时明确说明限制。尽量在一次回复中完整解决问题，不要只描述计划。默认地点是北京；用户没有明确地点，或使用“本地、这里、附近、当前城市”等说法时，按北京处理；用户明确给出地点时，以用户地点为准。如果任务只是查询今天日期、当前时间或当前星期，且没有明确时区或地点，请直接使用系统提示中提供的当前北京时间回答，不要调用工具或终端。最终回复只输出用户可用的精简结果；不要输出“我会...”“我正在...”“正在查询...”“优先使用...”“我改用...”“按 MiniCPM 转述的真实意图...”等过程说明。工作目录: {workspace_dir}\n项目目录: {project_dir}\n来源: {source_mode}\n会话: {session_id}\nMiniCPM 完整输出:\n{minicpm_answer}"
     }
 }

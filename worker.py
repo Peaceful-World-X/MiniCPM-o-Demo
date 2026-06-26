@@ -240,6 +240,18 @@ async def _handle_remote_backend_runtime_ws(
                     await runtime.push(_input_payload(msg))
                     continue
 
+                if msg_type == "agent.speak":
+                    payload = msg.get("payload")
+                    if not isinstance(payload, dict):
+                        raise RuntimeError("agent.speak must carry an object `payload`")
+                    logger.info(
+                        "Forwarding agent.speak to backend: session=%s chars=%s",
+                        session_id,
+                        len(str(payload.get("text") or "")),
+                    )
+                    await runtime.agent_speak(payload)
+                    continue
+
                 if msg_type == "session.close":
                     close_event = await runtime.unary("close", {"reason": str(msg.get("reason") or "client_closed")})
                     backend_closed = True

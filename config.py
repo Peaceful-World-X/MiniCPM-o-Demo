@@ -22,9 +22,9 @@ Worker 和 Gateway 统一读取此文件。
 import json
 import logging
 import os
-from typing import List, Literal, Optional
+from typing import Any, List, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,13 @@ _EXAMPLE_PATH = os.path.join(os.path.dirname(__file__), "config.example.json")
 
 
 # ============ 配置子模型 ============
+
+
+def _join_prompt_template(value: Any) -> Any:
+    """Allow long prompt_template values to be written as JSON string arrays."""
+    if isinstance(value, list):
+        return "\n".join(str(part) for part in value)
+    return value
 
 
 class ModelConfig(BaseModel):
@@ -202,6 +209,25 @@ class ClaudeAgentConfig(BaseModel):
         description="发送给 Claude 的 MiniCPM 回答最大字符数",
         ge=256,
     )
+    context_memory_enabled: bool = Field(
+        default=True,
+        description="是否为 Claude agent 启用 session 级上下文记忆。",
+    )
+    context_window_tokens: int = Field(
+        default=258400,
+        description="Claude agent 默认上下文窗口 token 预算，超过后压缩历史摘要。",
+        ge=4096,
+    )
+    context_reserve_tokens: int = Field(
+        default=16000,
+        description="为当前任务、工具调用和最终回答保留的上下文 token 预算。",
+        ge=1024,
+    )
+    context_summary_max_chars: int = Field(
+        default=24000,
+        description="上下文超限后写入 agent_context.md 的摘要最大字符数。",
+        ge=1000,
+    )
     prompt_template: str = Field(
         default=(
             "你是 Claude 后台代理。下面是 MiniCPM-o 在视频对话中刚刚给出的完整输出，请接管并直接回答用户。"
@@ -209,11 +235,96 @@ class ClaudeAgentConfig(BaseModel):
             "信息不完整时，请基于上下文做合理假设并明确说明假设；优先给出最可能正确、可立即执行的答案。"
             "只有在缺少的信息会导致高风险操作、不可逆损失或根本无法继续时，才允许提出一个必要的澄清问题。"
             "如果包含任务请求，请在允许的工具权限内直接完成，并在最终回复中汇总结果；不要只描述计划。"
+            "默认地点是北京；用户没有明确地点，或使用“本地、这里、附近、当前城市”等说法时，按北京处理；用户明确给出地点时，以用户地点为准。"
+            "如果任务只是查询今天日期、当前时间或当前星期，且没有明确时区或地点，请直接使用系统提示中提供的当前北京时间回答，不要调用工具或终端。"
+            "最终回复只输出用户可用的精简结果；不要输出“我会...”“我正在...”“正在查询...”“优先使用...”“我改用...”“按 MiniCPM 转述的真实意图...”等过程说明。"
             "普通问答请直接给出最终答案，不要复述这些规则。\n\n"
             "来源: {source_mode}\n会话: {session_id}\n工作目录: {workspace_dir}\nMiniCPM 完整输出:\n{minicpm_answer}"
         ),
         description="Claude prompt 模板，可使用 {minicpm_answer}, {session_id}, {source_mode}, {workspace_dir}",
     )
+
+    @field_validator("prompt_template", mode="before")
+    @classmethod
+    def join_prompt_template(cls, value: Any) -> Any:
+        return _join_prompt_template(value)
+
+
+class CodexAgentConfig(BaseModel):
+    """Codex SDK 集成配置"""
+
+    enabled: bool = Field(
+        default=False,
+        description="是否在 MiniCPM 输出后触发 Codex SDK 后台任务",
+    )
+    trigger_modes: List[str] = Field(
+        default_factory=lambda: ["video"],
+        description="触发 Codex 的 /v1/realtime mode 列表，例如 video/audio/chat",
+    )
+    model: str = Field(
+        default="gpt-5.4",
+        description="Codex SDK 使用的模型名",
+    )
+    sandbox: Literal["read_only", "workspace_write", "full_access"] = Field(
+        default="workspace_write",
+        description="Codex Sandbox preset：read_only/workspace_write/full_access",
+    )
+    codex_bin: Optional[str] = Field(
+        default=None,
+        description="可选 Codex CLI 可执行文件路径；为空时使用 openai-codex SDK 自带 runtime",
+    )
+    cwd: Optional[str] = Field(
+        default=None,
+        description="Codex 工作目录覆盖项。为空时使用 workshop_dir/session_id。",
+    )
+    workshop_dir: str = Field(
+        default="workshop_codex",
+        description="Codex 每个新 MiniCPM 对话创建独立工作目录的根目录。",
+    )
+    max_prompt_chars: int = Field(
+        default=4000,
+        description="发送给 Codex 的 MiniCPM 回答最大字符数",
+        ge=256,
+    )
+    context_memory_enabled: bool = Field(
+        default=True,
+        description="是否为 Codex agent 启用 session 级上下文记忆。",
+    )
+    context_window_tokens: int = Field(
+        default=258400,
+        description="Codex agent 默认上下文窗口 token 预算，超过后压缩历史摘要。",
+        ge=4096,
+    )
+    context_reserve_tokens: int = Field(
+        default=16000,
+        description="为当前任务、工具调用和最终回答保留的上下文 token 预算。",
+        ge=1024,
+    )
+    context_summary_max_chars: int = Field(
+        default=24000,
+        description="上下文超限后写入 agent_context.md 的摘要最大字符数。",
+        ge=1000,
+    )
+    prompt_template: str = Field(
+        default=(
+            "你是 Codex 后台代理。下面是 MiniCPM-o 在视频对话中刚刚给出的完整输出，"
+            "请把它当成用户意图线索，必要时调用 Codex 的工具完成代码、文件或工程任务。"
+            "如果 MiniCPM 的输出包含真实世界查询、天气、新闻、地点等非代码任务，"
+            "请在可用工具和网络权限范围内核验；不能核验时明确说明限制。"
+            "尽量在一次回复中完整解决问题，不要只描述计划。"
+            "默认地点是北京；用户没有明确地点，或使用“本地、这里、附近、当前城市”等说法时，按北京处理；用户明确给出地点时，以用户地点为准。"
+            "如果任务只是查询今天日期、当前时间或当前星期，且没有明确时区或地点，请直接使用系统提示中提供的当前北京时间回答，不要调用工具或终端。"
+            "最终回复只输出用户可用的精简结果；不要输出“我会...”“我正在...”“正在查询...”“优先使用...”“我改用...”“按 MiniCPM 转述的真实意图...”等过程说明。"
+            "工作目录: {workspace_dir}\n项目目录: {project_dir}\n"
+            "来源: {source_mode}\n会话: {session_id}\nMiniCPM 完整输出:\n{minicpm_answer}"
+        ),
+        description="Codex prompt 模板，可使用 {minicpm_answer}, {session_id}, {source_mode}, {workspace_dir}, {project_dir}",
+    )
+
+    @field_validator("prompt_template", mode="before")
+    @classmethod
+    def join_prompt_template(cls, value: Any) -> Any:
+        return _join_prompt_template(value)
 
 
 class DuplexSectionConfig(BaseModel):
@@ -301,6 +412,10 @@ class ServiceConfig(BaseModel):
     claude: ClaudeAgentConfig = Field(
         default_factory=ClaudeAgentConfig,
         description="Claude Agent SDK 集成配置",
+    )
+    codex: CodexAgentConfig = Field(
+        default_factory=CodexAgentConfig,
+        description="Codex SDK 集成配置",
     )
 
     # ========== 便捷属性（兼容旧代码） ==========

@@ -85,6 +85,14 @@ class RemoteBackendSession:
             "input": input_payload,
         }))
 
+    async def send_event(self, event_type: str, payload: Dict[str, Any]) -> None:
+        if self._ws is None or self._closed:
+            raise RuntimeError("backend session is not active")
+        await self._ws.send(json.dumps({
+            "type": event_type,
+            "payload": payload,
+        }, ensure_ascii=False))
+
     async def pull(self) -> Dict[str, Any]:
         if self._ws is None:
             raise RuntimeError("backend session WebSocket is not connected")

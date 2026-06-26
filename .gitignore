@@ -51,6 +51,7 @@ public/
 torch_compile_cache/
 AutoAWQ/
 workshop/
+workshop_codex/
 
 dev_tools/
 .wrangler/

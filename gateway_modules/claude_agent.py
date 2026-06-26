@@ -8,9 +8,13 @@ import os
 import re
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, Optional
+from zoneinfo import ZoneInfo
 
 from config import ClaudeAgentConfig
+from gateway_modules.agent_context import AgentContextStore, build_context_prompt, estimate_tokens
+from gateway_modules.agent_result import clean_agent_result
 
 logger = logging.getLogger(__name__)
 
@@ -99,13 +103,39 @@ class ClaudeAgentBridge:
         trimmed = answer.strip()
         if len(trimmed) > self.config.max_prompt_chars:
             trimmed = trimmed[: self.config.max_prompt_chars] + "\n...[truncated]"
-        return self.config.prompt_template.format(
+        current_time = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z (%A)")
+        beijing_time = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S %Z (%A)")
+        prompt = self.config.prompt_template.format(
             minicpm_answer=trimmed,
             session_id=context.session_id,
             source_mode=context.source_mode or context.request_type,
             response_id=context.response_id or "",
             workspace_dir=workspace_dir,
         )
+        prompt += (
+            "\n\n当前服务器时间: "
+            f"{current_time}\n"
+            "默认地点: 北京。用户没有明确地点，或使用“本地、这里、附近、当前城市”等说法时，"
+            "按北京处理；用户明确给出地点时，以用户地点为准。\n"
+            "当前北京时间: "
+            f"{beijing_time}\n"
+            "如果用户问题只是查询今天日期、当前时间或当前星期，且没有明确时区或地点，请直接使用上面的当前北京时间回答，"
+            "不要调用终端、命令、文件或网络工具。"
+        )
+        if self.config.context_memory_enabled:
+            store = AgentContextStore(workspace_dir)
+            token_budget = max(
+                1024,
+                self.config.context_window_tokens
+                - self.config.context_reserve_tokens
+                - estimate_tokens(prompt),
+            )
+            memory = store.ensure_budget(
+                token_budget,
+                summary_max_chars=self.config.context_summary_max_chars,
+            )
+            prompt += build_context_prompt(memory)
+        return prompt
 
     def _auth_type(self) -> Optional[str]:
         if os.environ.get("ANTHROPIC_AUTH_TOKEN"):
@@ -235,16 +265,28 @@ class ClaudeAgentBridge:
                     continue
 
                 if isinstance(message, ResultMessage):
+                    result_text = clean_agent_result(str(getattr(message, "result", None) or ""))
+                    if self.config.context_memory_enabled:
+                        store = AgentContextStore(workspace_dir)
+                        store.append_turn(
+                            minicpm_answer=answer,
+                            agent_result=result_text,
+                            task_id=task_id,
+                        )
+                        store.ensure_budget(
+                            max(1024, self.config.context_window_tokens - self.config.context_reserve_tokens),
+                            summary_max_chars=self.config.context_summary_max_chars,
+                        )
                     logger.info(
                         "Claude result: task=%s subtype=%s result=%r",
                         task_id,
                         getattr(message, "subtype", None),
-                        getattr(message, "result", None),
+                        result_text,
                     )
                     await emit({
                         "type": "claude.result",
                         "task_id": task_id,
-                        "result": getattr(message, "result", None),
+                        "result": result_text,
                         "subtype": getattr(message, "subtype", None),
                     })
 
